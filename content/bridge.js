@@ -61,6 +61,38 @@
     return { volume: v.volume, muted: v.muted, paused: v.paused, api: false };
   }
 
+  // How every watch-page track starts, apart from silent (content/guard.js):
+  // looping, and at the lowest video quality.
+  //
+  // Loop is re-asserted on every tick because YouTube clears .loop when it
+  // rebuilds player state.
+  //
+  // Quality is set ONCE per video, so a quality picked by hand afterwards
+  // stands until the next video. These tabs are a mixing desk, not a screen:
+  // the picture is spare work for a slow machine, and the default stream
+  // measured here was 1080p AV1. The audio does not get worse for it -
+  // measured at every level from 1080p down to 144p, the audio stream stayed
+  // the same one (opus, itag 251).
+  //
+  // The player writes this choice into YouTube's own stored quality
+  // preference, so it applies from the first byte of the next load - and it
+  // outlives the extension: with the extension removed, YouTube stays at this
+  // quality until a quality is picked by hand.
+  const START_QUALITY = 'tiny'; // YouTube's name for 144p
+  let qualitySetFor = null;
+
+  function startState() {
+    if (location.pathname !== '/watch') return;
+    const v = media();
+    if (v && !v.loop) v.loop = true;
+    const p = player();
+    const id = new URLSearchParams(location.search).get('v');
+    if (id !== qualitySetFor && p && typeof p.setPlaybackQualityRange === 'function') {
+      p.setPlaybackQualityRange(START_QUALITY, START_QUALITY);
+      qualitySetFor = id;
+    }
+  }
+
   let lastJson = '';
   function report(force) {
     const state = readState();
@@ -146,11 +178,8 @@
   // the boundary. This is what keeps the UI honest when YouTube changes
   // volume itself (its own slider, keyboard shortcuts, a state rebuild).
   //
-  // The same tick keeps every watch-page track looping. YouTube clears .loop
-  // when it rebuilds player state, so it is re-asserted rather than set once.
   setInterval(() => {
-    const v = media();
-    if (v && !v.loop && location.pathname === '/watch') v.loop = true;
+    startState();
     report(false);
   }, 250);
   report(true);

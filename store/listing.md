@@ -24,7 +24,10 @@ track down to silence over seven and a half seconds (press it again to stop the
 fade where it is).
 
 Every video opens paused and set to loop, so a new tab never blasts sound
-before you are ready and ambience tracks repeat on their own.
+before you are ready and ambience tracks repeat on their own. Videos also open
+at the lowest picture quality (144p) to keep many tabs light on a slow
+machine; the sound quality is unchanged, and you can pick a higher picture
+quality on any video from YouTube's own settings menu.
 
 The toolbar panel lists every open YouTube video tab with a thumbnail and the
 same fader, mute, and fade controls, so you can ride every track from one place

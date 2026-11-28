@@ -182,6 +182,7 @@ const snap = async () => evalIn(s, `(() => {
     muted: p.isMuted(),
     paused: v.paused,
     loop: v.loop,
+    quality: p.getPlaybackQuality(),
   };
 })()`);
 
@@ -266,6 +267,10 @@ await sleep(2500);
 const playing = await snap();
 check('plays, unmuted', playing.muted === false && playing.paused === false,
   `muted=${playing.muted} paused=${playing.paused}`);
+// Read while playing, not at load: an unstarted player reports the quality of
+// whatever it preloaded before the extension's choice landed.
+check('plays at the lowest video quality', playing.quality === 'tiny',
+  `quality=${playing.quality}`);
 
 // --- the two bugs that reached the user ------------------------------------
 // Regression 1: writing video.volume directly was wiped by the player on a
