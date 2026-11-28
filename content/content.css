@@ -21,8 +21,28 @@
   display: none !important;
 }
 
-/* Let the mixer cluster take the free width of the control bar, and centre
-   every child on the bar's vertical axis. */
+/* The mixer cluster's width comes from the control bar's width and nothing
+   else. It used to take whatever room was free, so every button YouTube added
+   to the bar late in a load squeezed it and slid the handle out from under
+   the pointer. */
+#movie_player .ytp-chrome-bottom {
+  container-type: inline-size;
+  --ytm-cluster-width: clamp(180px, 34cqw, 440px);
+  --ytm-cluster-margin: 0 14px 0 6px;
+}
+
+/* Until the cluster is mounted, the (emptied) native volume area holds its
+   place, so the time display does not jump aside when it arrives. */
+#movie_player .ytp-left-controls:not(:has(.ytm-controls)) .ytp-volume-area {
+  display: block !important;
+  visibility: hidden !important;
+  flex: 0 0 auto;
+  width: var(--ytm-cluster-width);
+  height: 1px;
+  margin: var(--ytm-cluster-margin);
+}
+
+/* Centre every child of the left control group on the bar's vertical axis. */
 #movie_player .ytp-left-controls {
   flex: 1 1 auto;
   min-width: 0;
@@ -66,11 +86,10 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1 1 auto;
-  min-width: 180px;
-  max-width: 440px;
+  flex: 0 0 auto;
+  width: var(--ytm-cluster-width);
   align-self: stretch; /* fill the bar height so centring is exact */
-  margin: 0 14px 0 6px;
+  margin: var(--ytm-cluster-margin);
 }
 
 /* Readout, buttons and slider share one 26px control height, each centring

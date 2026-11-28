@@ -73,25 +73,52 @@ that tab. State polls every 400 ms while the popup is open.
 
 ## Layout-shift diagnosis
 
-The jumpiness comes from two separate causes, each fixed separately
-(`content/stabilize.css`, injected at `document_start` so it applies before
-first paint):
+**The rule: a settled page looks exactly as it does without the extension,
+apart from the mixer in the control bar.** Everything below only changes what
+happens on the way there. A slowed load showed four things moving under the
+pointer, each fixed separately:
 
-1. **Metadata-driven player resize.** YouTube sizes the player box to the
-   video's aspect ratio once metadata arrives. Non-16:9 videos get a taller
-   or shorter player, so the control bar (bottom-anchored to the player)
-   lands at a different viewport height in every tab, and jumps at metadata
-   load. Fix: lock the default-view player container to `aspect-ratio: 16/9
-   !important`; the video letterboxes inside the fixed box. Theatre and
-   fullscreen already use a uniform fixed-height container and are left
-   alone. This is the dominant watch-page shift.
-2. **Scroll offset drift.** Tabs restored or navigated in-app can settle at
-   different scroll positions. Fix: the content script scrolls to the top on
-   `yt-navigate-finish`.
+1. **The placeholder page.** YouTube paints a placeholder first, with the
+   player already in it, and swaps in the real layout seconds later at a
+   different position and size. Fix (`content/stabilize.css`): put the
+   placeholder's player where the real layout will put it. The real sizes are
+   worked out by YouTube's script, so the stylesheet repeats that arithmetic,
+   read off the settled page across window sizes (`cw` is the page width
+   without the scrollbar, `sb` the scrollbar's width):
 
-With the player box a constant size and scroll pinned to the top, the control
-bar sits at the same viewport position in every tab from load. (Note: the
-extension deliberately does not hide or block any YouTube ads or promos -
+   | | |
+   |---|---|
+   | recommendations column, at least | `max(320, 0.275 * (cw - sb))` |
+   | recommendations column, at most | `min(700, 0.35 * (cw - sb))` |
+   | player width | the smaller of `cw - 48 - column minimum` and `(window height - 116) * 16/9`, never under 640 |
+   | column, when the height capped the player | grows into the spare width, up to its maximum; what is still spare is split either side |
+   | player top-left | 16 px in (plus that half share), 68 px down |
+   | under 1000 px wide | one column, player edge to edge, height `min(cw * 9/16, window height - 169)` |
+
+   Every rule is tied to the placeholder element, which YouTube removes, so
+   none of it can touch a settled page.
+2. **The scrollbar.** The placeholder has none and the real page does, so
+   everything moves sideways when it arrives. Fix: show the scrollbar while
+   the placeholder is up. (`scrollbar-gutter` was tried first and made the
+   settled layout a few pixels wrong: YouTube's script read the page as full
+   width, and with nothing resizing it never read again.)
+3. **The mixer's own width.** The cluster used to take whatever room was free
+   in the bar, so each button YouTube added late squeezed it and slid the
+   handle sideways. Fix (`content/content.css`): its width comes from the
+   bar's width alone.
+4. **The mixer arriving.** Mounting it pushed the time display aside. Fix: the
+   emptied native volume area holds the cluster's place until it mounts.
+
+The content script also scrolls to the top on `yt-navigate-finish`, so tabs
+restored or navigated in-app do not settle at different scroll positions.
+
+**Not fixed, and not fixable from a stylesheet: a video that is not 16:9.**
+YouTube resizes the player once it knows the video's shape, which the
+placeholder cannot know in advance. An earlier version locked the player box
+to 16:9 to stop that; YouTube's layout moved on, the lock left the title and
+buttons drawn over the bottom of square videos, and it is gone.
+
+(The extension deliberately does not hide or block any YouTube ads or promos -
 doing so would breach Chrome Web Store policy.)
 
 ## Checking it still works
@@ -100,9 +127,10 @@ doing so would breach Chrome Web Store policy.)
 .\scripts\test-rig.ps1 -Headed
 node tests/regression.mjs
 node tests/silent-load.mjs
+node tests/layout-stable.mjs
 ```
 
-That is the gate for this extension. Between them the two suites carry one
+That is the gate for this extension. Between them the suites carry one
 case per bug that ever reached a user, drive a real browser with real mouse
 input, and exit non-zero on failure. `-Headed` is required (the fade case
 disables `requestAnimationFrame`, and the suites need real mouse events); the
@@ -115,7 +143,13 @@ thread slowed to imitate a slow machine. `regression.mjs` reads the start
 state after the page has settled, and passed throughout the bug that suite
 exists for.
 
-**One path neither suite can test: a tab loaded in the background, switched
+`layout-stable.mjs` asks whether anything moves while a page loads: the
+player, the mixer and the time display must only ever be seen where they
+settle. It is also the alarm for YouTube changing the layout arithmetic that
+`stabilize.css` repeats. It cannot check that a settled page matches YouTube
+without the extension; its header says how to compare by hand.
+
+**One path no suite can test: a tab loaded in the background, switched
 to, then played.** The rig's window is hidden, and in that state Chrome
 freezes each tab's `visibilityState` at whatever it was created with
 (`/json/activate`, `Target.activateTarget`, `Page.bringToFront` and moving or
@@ -296,7 +330,8 @@ are the assumptions to re-check (in `content/`):
 | `.ytp-volume-area`, `.ytp-mute-button`, `.ytp-volume-panel` | native volume UI to hide / insertion point |
 | `.ytp-time-display`, `.ytp-chapter-container` | re-centring native controls in the flex row |
 | `yt-navigate-finish` event | SPA navigation hook |
-| `ytd-watch-flexy`, `#player-container-inner`, `#player-container` | player-box aspect lock |
+| `#player.skeleton.flexy`, `#player-wrap`, `#player-api`, `#player-placeholder` | YouTube's placeholder page, restyled to match the real layout. If these are renamed the load jumps again and nothing else breaks |
+| `.ytp-chrome-bottom` | the control bar; made a size container so the mixer's width follows it |
 | `#movie_player` API: `getVolume`, `setVolume`, `mute`, `unMute`, `isMuted`, `playVideo`, `pauseVideo` | all volume/mute control and state, via the bridge. If these disappear the bridge falls back to the raw element, which works but brings the snap-back back |
 | `#movie_player` API: `wakeUpControls` | keeping the control bar up during a fader drag. If it disappears the bridge falls back to a jittered synthetic `mousemove`, which is what YouTube's idle timer listens for anyway |
 | `ytp-autohide` class on `#movie_player` | read by the test suite to tell whether the bar is up; also the hook for the CSS grace period |
@@ -357,6 +392,7 @@ tests/
                         browser with real mouse input
   silent-load.mjs       does a loading tab make a sound, with the main thread
                         throttled
+  layout-stable.mjs     does anything move while a page loads
   media-log.mjs         records media events from before the page's own
                         scripts run; what silent-load.mjs reads
   cdp.mjs               dependency-free DevTools Protocol client

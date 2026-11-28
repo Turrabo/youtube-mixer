@@ -1,16 +1,81 @@
 /* YouTube Mixer - layout-shift stabilisation.
    Injected at document_start so the rules apply before first paint.
-   Diagnosis and rationale: README.md § "Layout-shift diagnosis". */
+   Diagnosis and rationale: README.md, "Layout-shift diagnosis". */
 
-/* The player box is resized once video metadata arrives: non-16:9 videos
-   get a taller or shorter player, so the control bar lands at a different
-   viewport height in every tab and jumps at metadata load. Lock the
-   default-view player container to 16:9 from first paint; the video
-   letterboxes inside it. (Theatre/fullscreen keep YouTube's own fixed
-   full-bleed height, which is already uniform across tabs.) */
-ytd-watch-flexy:not([theater]):not([fullscreen]) #player-container-inner,
-ytd-watch-flexy:not([theater]):not([fullscreen]) #player-container {
-  aspect-ratio: 16 / 9 !important;
-  height: auto !important;
-  padding-top: 0 !important;
+/* Nothing in this file may change how a SETTLED page looks: every rule here
+   is tied to YouTube's placeholder (#player.skeleton), which YouTube removes
+   once the real layout is in. tests/layout-stable.mjs holds it to that. */
+
+/* The placeholder page has no scrollbar, the real one does, and everything
+   moves sideways by the scrollbar's width when it arrives. Show the scrollbar
+   from the first paint.
+   (Not scrollbar-gutter: with only the gutter reserved, YouTube's script
+   reads the page as full width, nothing resizes to make it read again, and
+   the real layout settles a few pixels off its normal size.) */
+html:has(> body > #player.skeleton.flexy) {
+  overflow-y: scroll;
 }
+
+/* YouTube paints a placeholder page first, with the player already in it, and
+   swaps in the real layout some seconds later - at a different position and
+   size, so the player and its control bar jump under the pointer. Put the
+   placeholder's player where the real layout is going to put it.
+
+   The real layout's sizes are worked out by YouTube's script. This is the
+   same arithmetic, read off the settled page across window sizes (table in
+   README.md, "Layout-shift diagnosis"); tests/layout-stable.mjs fails when
+   YouTube changes it. Default view only: a placeholder in theatre mode is
+   YouTube's own and already matches.
+
+   --cw is the page width without the scrollbar, declared on the wrap because
+   container units measure the element's container, never the element itself.
+   --sb is the scrollbar width YouTube's script subtracts a second time when
+   sizing the recommendations column. CSS cannot measure it (with the
+   scrollbar forced on, 100vw already excludes it), so it is the 15px Chrome
+   draws on Windows at 100% zoom; anywhere it differs, the placeholder is off
+   by about a quarter of the difference. */
+#player.skeleton.flexy:not(.theater) {
+  container-type: inline-size;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 56px 0 0 !important;
+  padding: 0 !important;
+}
+
+#player.skeleton.flexy:not(.theater) #player-wrap {
+  --cw: 100cqw;
+  --sb: 15px;
+  /* the recommendations column: no narrower than --side-min, and it takes up
+     the slack, up to --side-max, when the window's height caps the player */
+  --side-min: max(320px, (var(--cw) - var(--sb)) * 0.275);
+  --side-max: min(700px, (var(--cw) - var(--sb)) * 0.35);
+  --player: max(640px, min(var(--cw) - 48px - var(--side-min), (100vh - 116px) * 16 / 9));
+  --side: clamp(var(--side-min), var(--cw) - var(--sb) - 48px - var(--player), var(--side-max));
+  width: var(--player) !important;
+  margin: 12px 0 0 calc(16px + (var(--cw) - 48px - var(--player) - var(--side)) / 2) !important;
+}
+
+/* The placeholder holds the thumbnail until the player takes over the box. */
+#player.skeleton.flexy:not(.theater) #player-api,
+#player.skeleton.flexy:not(.theater) #player-placeholder {
+  width: 100% !important;
+  height: auto !important;
+  aspect-ratio: 16 / 9;
+  margin: 0 !important;
+}
+
+/* Under 1000px the real layout is one column with the player edge to edge,
+   no taller than leaves room for the title beneath it. */
+@container (width < 1000px) {
+  #player.skeleton.flexy:not(.theater) #player-wrap {
+    width: 100% !important;
+    margin: 0 !important;
+  }
+
+  #player.skeleton.flexy:not(.theater) #player-api,
+  #player.skeleton.flexy:not(.theater) #player-placeholder {
+    aspect-ratio: auto;
+    height: min(56.25cqw, 100vh - 169px) !important;
+  }
+}
+
