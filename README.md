@@ -30,17 +30,18 @@ In every `youtube.com/watch` player:
   disabled under `prefers-reduced-motion`.
 - The control bar auto-hides on idle exactly as normal YouTube does; while
   visible, the mixer slider is always expanded (never hover-to-expand).
-- Every video starts **paused** with **looping on**, enforced against autoplay.
-  Keyed on the watch URL's video id, so a routine quality switch mid-playback
-  is not mistaken for a new video. It is deliberately **not** muted: "starts
-  paused" is what keeps a new tab silent, and forcing mute on top of it just
-  cost an unmute per tab.
+- Every video starts **silent**, with **looping on**, at the **lowest video
+  quality** (144p). Silent means the play is refused before it begins, not
+  paused after - see "Silent start" below. It is keyed on the watch URL's
+  video id, so a routine quality switch mid-playback is not mistaken for a new
+  video. It is deliberately **not** muted: a refused play is what keeps a new
+  tab silent, and forcing mute on top of it just cost an unmute per tab.
 - **Volume and mute go through YouTube's own player API** (`setVolume`,
   `mute`/`unMute`), never by writing `video.volume`. This is load-bearing, and
   the reasons are measured rather than assumed - see "Volume architecture"
-  below. Play/pause and loop use the element directly, which YouTube does not
-  fight. Because content scripts run in an isolated world and cannot reach the
-  player object, all of this crosses into the page through a MAIN-world bridge
+  below. Because content scripts run in an isolated world and cannot reach the
+  player object, everything about the media - volume, mute, play, pause, loop
+  and quality - crosses into the page through a MAIN-world bridge
   (`content/bridge.js`), which also reports state back so the UI tracks changes
   YouTube makes itself.
 
@@ -98,14 +99,28 @@ doing so would breach Chrome Web Store policy.)
 ```
 .\scripts\test-rig.ps1 -Headed
 node tests/regression.mjs
+node tests/silent-load.mjs
 ```
 
-That is the gate for this extension. It carries one case per bug that ever
-reached a user, drives a real browser with real mouse input, and exits non-zero
-on failure. `-Headed` is required (the fade case disables
-`requestAnimationFrame`, and the suite needs real mouse events); the window is
-parked off-screen and the audio is muted, so it neither appears nor makes a
-sound.
+That is the gate for this extension. Between them the two suites carry one
+case per bug that ever reached a user, drive a real browser with real mouse
+input, and exit non-zero on failure. `-Headed` is required (the fade case
+disables `requestAnimationFrame`, and the suites need real mouse events); the
+window is parked off-screen and the audio is muted, so it neither appears nor
+makes a sound.
+
+`silent-load.mjs` is separate because it asks a different question, under
+different conditions: does a tab make any sound while it LOADS, with the main
+thread slowed to imitate a slow machine. `regression.mjs` reads the start
+state after the page has settled, and passed throughout the bug that suite
+exists for.
+
+**One path neither suite can test: a tab loaded in the background, switched
+to, then played.** The rig's window is hidden, and in that state Chrome
+freezes each tab's `visibilityState` at whatever it was created with
+(`/json/activate`, `Target.activateTarget`, `Page.bringToFront` and moving or
+minimising the window all leave it unchanged) and delivers no mouse input to a
+hidden tab. Check that one by hand in a real window before a release.
 
 It runs against a deliberately loud, loudness-normalised track. On a quiet track
 YouTube's normalisation factor is 1.0 and the volume bugs below are invisible,
@@ -197,15 +212,86 @@ readout is `0.42` on the element, and 70 is the honest number.
 Loudness normalisation is left switched on deliberately, since it is what
 YouTube users expect and it keeps layered tracks roughly balanced.
 
+## Silent start (why it refuses the play)
+
+The obvious implementation - wait for the `play` event, then `pause()` - lets
+sound out first. Audio is rendered off the page's main thread; the pause has to
+queue on it behind YouTube's own startup work. Measured 2026-11-28 on Chrome
+158, signed in to Premium, with the main thread throttled
+(`Emulation.setCPUThrottlingRate`) and `video.played` read afterwards, two
+videos per row:
+
+| Main thread | Played before the pause landed |
+| --- | --- |
+| x1 | 0.12 s, 0.16 s |
+| x4 | 1.89 s, 2.19 s |
+| x8 | 3.73 s, 3.44 s |
+
+Signed out it was worse: the advert system retries `play()` by itself (seen at
+about 11 s and 28 s after load), and each retry was another burst.
+
+So `content/guard.js` runs in the MAIN world at `document_start`, before any
+of the page's scripts, and replaces `HTMLMediaElement.prototype.play`. A call
+nobody asked for is answered the way Chrome's own autoplay policy answers it:
+a promise rejected with `NotAllowedError`. The decision is made inside the
+call, so there is no queue, and playback never begins. YouTube already has to
+handle Chrome saying this, and shows its thumbnail and large play button. The
+control bar stays up in that state and the fader works, so a level can be set
+before anything has played.
+
+Who counts as having asked:
+
+- A press inside the player, from the moment it goes down until two seconds
+  after it comes up. The clock starts at the release because YouTube plays
+  from its click handler (measured 11 ms after the press): timing from the
+  press refuses anyone who holds the button, which on a slow machine is most
+  people. The mixer's own cluster does not count - setting a level is not
+  asking to play.
+- Space or K, unless typed into a text field.
+- The popup, which sends `approvePlay` ahead of `play`.
+
+Once a video has been let through it stays approved, so quality switches and
+stall recoveries replay freely. Approval is one slot, not a list: going back
+to a track that was playing earlier starts refused.
+
+## Start quality
+
+Every video is set to 144p once, as it loads, through the player's own
+`setPlaybackQualityRange`. A quality picked by hand afterwards stands until the
+next video. The default stream measured on the test track was 1080p AV1, which
+is real decoding work on a slow machine for a picture nobody is watching.
+
+The audio is not affected. Measured at 1080p, 480p, 360p, 240p and 144p, the
+audio stream was the same one throughout (opus, itag 251).
+
+The player writes this choice into YouTube's own stored quality preference
+(`yt-player-quality` in the site's local storage). That is why it applies from
+the first byte of the next load, and it also means it **outlives the
+extension**: with the extension removed, YouTube stays at 144p in that browser
+profile until a quality is picked by hand.
+
+Worth switching off by hand as well: **Ambient mode**, in the player's settings
+menu. It redraws the video behind the player continuously, and YouTube
+remembers the choice.
+
+## What the extension itself costs
+
+Next to nothing, measured: across a 25 s page load in which the main thread
+was busy for 8 to 10 s, the extension's scripts accounted for 6 to 14 ms. A
+slow watch page is YouTube's own code. There is nothing worth optimising in
+the extension's polling or its DOM observer, and making either cleverer would
+be regression risk for no gain.
+
 ## Fragile YouTube selectors
 
 YouTube's markup changes without notice. If something stops working, these
-are the assumptions to re-check (all in `content/content.js`,
-`content/content.css`, `content/stabilize.css`):
+are the assumptions to re-check (in `content/`):
 
 | Selector / hook | Used for |
 | --- | --- |
-| `#movie_player video.html5-main-video` (fallback `ytd-player video`) | the video element |
+| `HTMLMediaElement.prototype.play` | the silent start. Not YouTube's, but everything depends on YouTube starting playback through it and on taking a `NotAllowedError` calmly. `tests/silent-load.mjs` fails if either stops being true |
+| `#movie_player video` | the video element, in the bridge |
+| `#movie_player` API: `setPlaybackQualityRange` | the start quality. If it disappears, videos simply load at YouTube's default |
 | `#movie_player .ytp-left-controls` | where the mixer cluster mounts |
 | `.ytp-volume-area`, `.ytp-mute-button`, `.ytp-volume-panel` | native volume UI to hide / insertion point |
 | `.ytp-time-display`, `.ytp-chapter-container` | re-centring native controls in the flex row |
@@ -218,14 +304,12 @@ are the assumptions to re-check (all in `content/content.js`,
 ## Other assumptions / limitations
 
 - Desktop `www.youtube.com` only (not `m.youtube.com` or `music.youtube.com`).
-- **Autoplay-vs-human heuristic:** a `play` event is treated as human if a
-  pointer gesture hit the player (or Space/K was pressed) within the last
-  second, or the popup requested it; anything else is autoplay and gets
-  paused. Playing via some other page element could be misread as autoplay -
-  just click play again. The extension's own controls sit inside the player
-  but are explicitly excluded from counting as a gesture: setting the volume
-  is not asking to play, and since videos no longer start muted, a wrongly
-  sanctioned autoplay would now be audible rather than silent.
+- **Only watch pages are guarded.** A channel page's trailer, a Short, or a
+  hover preview plays as YouTube intends.
+- **A play asked for from outside the page is refused**: a hardware media key,
+  the OS media overlay, or picture-in-picture controls. They ask YouTube to
+  play with no gesture on the page, which looks exactly like autoplay. Press
+  play in the tab or the popup instead.
 - **Chrome autoplay policy:** pressing play *from the popup* on a tab you have
   never clicked inside can be rejected by Chrome for unmuted media. YouTube's
   high media-engagement score usually allows it; if a tab refuses, click once
@@ -254,9 +338,12 @@ are the assumptions to re-check (all in `content/content.js`,
 ```
 manifest.json           MV3 manifest
 content/
-  content.js            in-player controls, enforcement, popup messaging
-  bridge.js             MAIN-world bridge: owns all volume/mute via YouTube's
-                        player API, and reports state back to content.js
+  guard.js              MAIN world, document_start: refuses any play nobody
+                        asked for, which is what makes a new tab silent
+  content.js            in-player controls, the fade, popup messaging
+  bridge.js             MAIN-world bridge: everything that touches the player
+                        or the <video> - volume, mute, play, pause, loop, start
+                        quality - and reports state back to content.js
   content.css           control-bar styles + native volume UI removal
   stabilize.css         layout-shift fixes (document_start)
 shared/
@@ -268,6 +355,10 @@ icons/                  generated by scripts/make-icons.ps1
 tests/
   regression.mjs        one case per bug that reached a user; drives a real
                         browser with real mouse input
+  silent-load.mjs       does a loading tab make a sound, with the main thread
+                        throttled
+  media-log.mjs         records media events from before the page's own
+                        scripts run; what silent-load.mjs reads
   cdp.mjs               dependency-free DevTools Protocol client
 scripts/
   package.ps1           builds the store zip from an allowlist; version comes
