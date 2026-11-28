@@ -28,6 +28,12 @@
     },
     {
       "matches": ["https://www.youtube.com/*"],
+      "js": ["content/guard.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.youtube.com/*"],
       "js": ["shared/slider.js", "content/content.js"],
       "css": ["shared/slider.css", "content/content.css"],
       "run_at": "document_idle"

@@ -28,6 +28,8 @@
 //                            | {"type":"setMuted","muted":bool}
 //                            | {"type":"play"} | {"type":"pause"}
 //                            | {"type":"wakeControls"}
+//         ({"type":"approvePlay"} travels on the same event and is for
+//          content/guard.js; this file ignores it.)
 //   out:  'ytm-state' detail = {"volume":0..1,"muted":bool,"paused":bool,
 //                               "api":bool}
 //         where volume is USER volume, not the normalised element value.
@@ -143,6 +145,13 @@
   // property reads on a 250 ms tick, deduplicated so only real changes cross
   // the boundary. This is what keeps the UI honest when YouTube changes
   // volume itself (its own slider, keyboard shortcuts, a state rebuild).
-  setInterval(() => report(false), 250);
+  //
+  // The same tick keeps every watch-page track looping. YouTube clears .loop
+  // when it rebuilds player state, so it is re-asserted rather than set once.
+  setInterval(() => {
+    const v = media();
+    if (v && !v.loop && location.pathname === '/watch') v.loop = true;
+    report(false);
+  }, 250);
   report(true);
 })();
